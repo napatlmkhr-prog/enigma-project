@@ -111,14 +111,33 @@ def _core_tables(order: tuple[str, str, str], positions: str, last_index: int) -
     No plugboard. Rotor stepping occurs once BEFORE each table is sampled.
     It reuses Phase 1's public Rotor interface, not private machine fields.
     """
-    # TODO 4: Construct three Phase 1 Rotor objects and a Reflector.
-    # For i in range(last_index + 1):
-    #   * check notch states BEFORE movement
-    #   * advance the necessary rotors
-    #   * for every contact x=0..25, calculate rotor-only transformation
-    #     R_i(x) using forward rotor trip, reflector, backward rotor trip
-    # Return a list of length last_index+1, each a tuple of 26 indices.
-    raise NotImplementedError('TODO 4: _core_tables')
+    rotors = []
+    for name, letter in zip(order, positions.upper()):
+        wiring, notch = ROTOR_SPECS[name]
+        rotors.append(Rotor(name, wiring, notch, position=letter))
+    left, middle, right = rotors
+    reflector = Reflector(REFLECTOR_B)
+    tables = []
+    for _ in range(last_index + 1):
+        # read both notch states BEFORE moving anything (double-step rule)
+        right_at_notch, middle_at_notch = right.at_notch, middle.at_notch
+        if middle_at_notch:
+            left.advance()
+        if right_at_notch or middle_at_notch:
+            middle.advance()
+        right.advance()
+        table = []
+        for x in range(26):
+            y = right.forward(x)
+            y = middle.forward(y)
+            y = left.forward(y)
+            y = reflector.reflect(y)
+            y = left.backward(y)
+            y = middle.backward(y)
+            y = right.backward(y)
+            table.append(y)
+        tables.append(tuple(table))
+    return tables
 
 
 def _assign(mapping: dict[str, str], a: str, b: str) -> bool:
@@ -208,15 +227,45 @@ class BombeSimulator:
         An unvisited edge remains UNCHECKED; a success is a *possible* stop,
         not proof that a complete plugboard consistent with the crib exists.
         """
-        # TODO 5: Build rotor-only permutation tables with _core_tables.
-        # Let S be the unknown reciprocal plugboard, R_i the rotor+reflector
-        # core at absolute index i: S(C_i) = R_i(S(P_i)).
-        # Begin with S(test_letter)=guessed_partner and its reciprocal.
-        # Propagate until nothing new is learned. Contradictions must raise
-        # ValueError. Reject > max_pairs nontrivial swaps.
-        # Return partial mapping, pair list, fixed letters, and counts of
-        # checked / unresolved menu edges (see instructor specification).
-        raise NotImplementedError('TODO 5: BombeSimulator.propagate')
+        if test_letter not in ALPHABET or len(test_letter) != 1 \
+                or guessed_partner not in ALPHABET or len(guessed_partner) != 1:
+            raise ValueError('Test letter and partner must each be one letter A-Z')
+        last_index = menu.offset + len(menu.crib) - 1
+        tables = _core_tables(tuple(order), positions, last_index)
+        mapping: dict[str, str] = {}
+
+        def assign(a: str, b: str) -> bool:
+            changed = _assign(mapping, a, b)
+            if _pair_count(mapping) > max_pairs:
+                raise ValueError('Too many plugboard pairs')
+            return changed
+
+        assign(test_letter, guessed_partner)
+        changed = True
+        while changed:
+            changed = False
+            for i, plain, cipher in menu.edges:
+                core = tables[i]
+                # S(C_i) = R_i(S(P_i)); R_i is an involution so it also works backwards
+                if plain in mapping:
+                    changed |= assign(cipher, ALPHABET[core[ALPHABET.index(mapping[plain])]])
+                if cipher in mapping:
+                    changed |= assign(plain, ALPHABET[core[ALPHABET.index(mapping[cipher])]])
+        checked = sum(1 for _i, plain, cipher in menu.edges
+                      if plain in mapping and cipher in mapping)
+        pairs = tuple(sorted(a + b for a, b in mapping.items() if a < b))
+        fixed = tuple(sorted(a for a, b in mapping.items() if a == b))
+        return {
+            'order': tuple(order),
+            'positions': positions.upper(),
+            'test_letter': test_letter,
+            'guessed_partner': guessed_partner,
+            'mapping': dict(sorted(mapping.items())),
+            'pairs': pairs,
+            'fixed': fixed,
+            'checked_edges': checked,
+            'unresolved_edges': len(menu.edges) - checked,
+        }
 
     def run_menu(self, menu: CribMenu, order: tuple[str, str, str],
                  positions_to_try, test_letter: str | None = None,
